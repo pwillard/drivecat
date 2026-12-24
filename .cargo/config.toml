@@ -1,0 +1,8 @@
+# Link the runtime into the EXEs so they are standalone files.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Used when Visual Studio is not installed; build.bat puts the compiler on PATH.
+[target.x86_64-pc-windows-gnullvm]
+linker = "x86_64-w64-mingw32-clang.exe"
+rustflags = ["-C", "target-feature=+crt-static"]
