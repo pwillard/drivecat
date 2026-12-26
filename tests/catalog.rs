@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use drivecat::db;
+use drivecat::db::{self, Kind};
 use drivecat::scan::{self, Target};
 use drivecat::volume::Volume;
 use rusqlite::Connection;
@@ -30,7 +30,11 @@ fn run(con: &mut Connection, v: &Volume, t: Target) -> Result<scan::Summary, Str
 }
 
 fn names(con: &Connection, text: &str) -> Vec<String> {
-    let mut v: Vec<String> = db::find(con, text, None, 100)
+    found(con, text, Kind::Files)
+}
+
+fn found(con: &Connection, text: &str, kind: Kind) -> Vec<String> {
+    let mut v: Vec<String> = db::find(con, text, kind, None, 100)
         .unwrap()
         .0
         .iter()
@@ -64,7 +68,7 @@ fn scan_find_and_list() {
     assert_eq!(names(&con, "*.JPG").len(), 2);
     assert_eq!(names(&con, "a?b.jpg").len(), 2);
     assert_eq!(names(&con, "pics2/*"), ["Pics2\\z.txt"]);
-    let (hits, more) = db::find(&con, "*", None, 3).unwrap();
+    let (hits, more) = db::find(&con, "*", Kind::Files, None, 3).unwrap();
     assert_eq!((hits.len(), more), (3, true));
 
     let show = |p: &str| -> Vec<(String, bool)> {
@@ -82,6 +86,38 @@ fn scan_find_and_list() {
     // "Pics" must not pick up "Pics2"
     assert_eq!(show("/pics/"), [("2019".to_string(), true)]);
     assert!(db::list(&con, s.id, "nope").is_err());
+}
+
+#[test]
+fn find_files_folders_or_both() {
+    let (_t, v, mut con) = setup();
+    write(Path::new(&v.root), "Pics/2019/old_pics/pics.txt", "p");
+    let id = run(&mut con, &v, Target::Auto).unwrap().id;
+    let (old, txt) = ("Pics\\2019\\old_pics", "Pics\\2019\\old_pics\\pics.txt");
+
+    // only the item's own name counts, not the folders above it
+    assert_eq!(found(&con, "PICS", Kind::Files), [txt]);
+    assert_eq!(found(&con, "PICS", Kind::Folders), ["Pics", "Pics2", old]);
+    assert_eq!(found(&con, "PICS", Kind::Both), ["Pics", "Pics2", old, txt]);
+    // wildcards cover the whole name, at any depth
+    assert_eq!(found(&con, "pics*", Kind::Folders), ["Pics", "Pics2"]);
+    assert_eq!(found(&con, "*_pics", Kind::Folders), [old]);
+    assert_eq!(found(&con, "2019", Kind::Folders), ["Pics\\2019"]);
+    // a separator searches full paths
+    assert_eq!(found(&con, "2019/", Kind::Folders), [old]);
+    assert_eq!(found(&con, "2019/", Kind::Files).len(), 3);
+    // the top of the drive is not a result
+    assert_eq!(found(&con, "*", Kind::Folders).len(), 4);
+
+    let (hits, more) = db::find(&con, "old", Kind::Both, Some(id), 10).unwrap();
+    assert_eq!((hits.len(), more), (1, false));
+    assert!(hits[0].is_dir);
+    assert_eq!(
+        (hits[0].folder.as_str(), hits[0].name.as_str()),
+        ("Pics\\2019", "old_pics")
+    );
+    let (hits, _) = db::find(&con, "*", Kind::Both, Some(id + 1), 10).unwrap();
+    assert!(hits.is_empty());
 }
 
 #[test]
@@ -129,6 +165,26 @@ fn rescan_and_clones() {
     assert_eq!(scan::matches(&con, &clone).unwrap()[0].id, id);
     db::remove(&mut con, new).unwrap();
     assert_eq!(names(&con, "*").len(), 3);
+}
+
+#[test]
+fn drives_are_listed_by_name() {
+    let (_t, mut v, mut con) = setup();
+    v.disk_serial.clear();
+    let mut ids = Vec::new();
+    for name in ["kits61", "Zip", "KITS60", "audio"] {
+        let id = run(&mut con, &v, Target::New).unwrap().id;
+        db::rename(&con, id, name, "").unwrap();
+        ids.push(id);
+    }
+    let names: Vec<String> = db::drives(&con)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert_eq!(names, ["audio", "KITS60", "kits61", "Zip"]);
+    // which entry a rescan updates does not depend on the names
+    assert_eq!(scan::matches(&con, &v).unwrap()[0].id, ids[0]);
 }
 
 #[test]

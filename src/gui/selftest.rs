@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use drivecat::db::Kind;
 use drivecat::scan::Target;
 use drivecat::volume::Volume;
 use eframe::egui;
@@ -164,7 +165,7 @@ impl SelfTest {
             7 => {
                 self.check(app.hits.len() == 1, "underscore matches literally");
                 if let Some(h) = app.hits.first().cloned() {
-                    app.show_in_folder(h.drive_id, &h.folder, &h.name);
+                    app.show_hit(&h);
                 }
             }
             8 => {
@@ -248,6 +249,35 @@ impl SelfTest {
                 self.check(
                     app.volumes.iter().any(|v| v.letter == "C"),
                     "plugged-in drives found",
+                );
+                app.query = "boxcar".into();
+            }
+            21 => {
+                self.check(app.hits.len() == 3, "search finds files and folders");
+                shot(ctx, "6_both");
+                app.kind = Kind::Files;
+            }
+            22 => {
+                self.check(
+                    app.hits.len() == 2 && app.hits.iter().all(|h| !h.is_dir),
+                    "search limited to file names",
+                );
+                app.kind = Kind::Folders;
+            }
+            23 => {
+                self.check(
+                    app.hits.len() == 1 && app.hits[0].is_dir,
+                    "search limited to folder names",
+                );
+                if let Some(h) = app.hits.first().cloned() {
+                    app.show_hit(&h);
+                }
+            }
+            24 => {
+                let l = app.listing.as_ref();
+                self.check(
+                    app.tab == Tab::Browse && l.is_some_and(|l| l.path == "Projects\\boxcar"),
+                    "folder hit opens that folder",
                 );
             }
             _ => {

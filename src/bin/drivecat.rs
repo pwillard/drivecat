@@ -1,11 +1,11 @@
-//! drivecat.exe: the command line. Same commands and output as drivecat.py.
+//! drivecat.exe: the command line. Same commands as drivecat.py; `find` also finds folders.
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use drivecat::db::{self, Res};
+use drivecat::db::{self, Kind, Res};
 use drivecat::scan::{self, Target};
 use drivecat::{commas, human, volume, when};
 
@@ -44,9 +44,17 @@ enum Cmd {
     },
     /// Show cataloged drives
     List,
-    /// Search all cataloged drives: plain text = part of the path, * and ? = wildcards
+    /// Search file and folder names: plain text = part of the name, * and ? = wildcards
+    ///
+    /// Text containing a \\ or / is matched against the full path instead.
     Find {
         text: String,
+        /// Search file names only
+        #[arg(long, conflicts_with = "folders")]
+        files: bool,
+        /// Search folder names only
+        #[arg(long)]
+        folders: bool,
         /// Limit to one drive (number or name)
         #[arg(long)]
         drive: Option<String>,
@@ -151,19 +159,34 @@ fn run(cli: Cli) -> Res<()> {
                 }
             }
         }
-        Cmd::Find { text, drive, limit } => {
+        Cmd::Find {
+            text,
+            files,
+            folders,
+            drive,
+            limit,
+        } => {
+            let kind = match (files, folders) {
+                (true, _) => Kind::Files,
+                (_, true) => Kind::Folders,
+                _ => Kind::Both,
+            };
             let id = drive
                 .map(|k| db::drive(&con, &k))
                 .transpose()?
                 .map(|d| d.id);
-            let (hits, more) = db::find(&con, &text, id, limit)?;
+            let (hits, more) = db::find(&con, &text, kind, id, limit)?;
             for h in &hits {
                 say!(
                     "[{}] {}: {}  ({}, {})",
                     h.drive_id,
                     h.drive,
                     db::join(&h.folder, &h.name),
-                    human(h.size),
+                    if h.is_dir {
+                        "<DIR>".into()
+                    } else {
+                        human(h.size)
+                    },
                     when(h.mtime)
                 );
             }

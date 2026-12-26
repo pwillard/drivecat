@@ -14,8 +14,10 @@ Both are standalone and use the same catalog, `DriveCatalog\catalog.db` in your 
 
 - **Scan a drive**: pick a plugged-in drive, give it a name and a note (where it is kept).
   You can search while it scans. A scan that is stopped or fails leaves the catalog as it was.
-- **Search**: part of a name or path, or wildcards such as `*.blend`. Click a column title to
-  sort, double-click a result to see its folder. Up to 5,000 results are shown.
+- **Search**: part of a name, or wildcards such as `*.blend`. Choose file names, folder names
+  or both. Include a `\` to search whole paths: `holiday\` finds everything inside folders
+  whose name ends in "holiday". Click a column title to sort; double-click a file to see its
+  folder, or a folder to open it. Up to 5,000 results are shown.
 - **Browse folders**: pick a drive on the left; double-click opens a folder, Backspace goes up.
 - **Right-click a drive** to rename, rescan, export to CSV or remove it from the catalog.
 - **Right-click a file** to copy its path, or open it in Explorer if the drive is plugged in.
@@ -26,6 +28,8 @@ Both are standalone and use the same catalog, `DriveCatalog\catalog.db` in your 
     drivecat list
     drivecat find "*.blend"
     drivecat find holiday --drive 2
+    drivecat find holiday --folders
+    drivecat find holiday --files
     drivecat ls 2 Photos/2019
     drivecat errors 2
     drivecat export 2 files.csv

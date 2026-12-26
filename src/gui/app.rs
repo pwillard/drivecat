@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use drivecat::db::{self, Drive, Hit, Listing, Res};
+use drivecat::db::{self, Drive, Hit, Kind, Listing, Res};
 use drivecat::scan::{self, Target};
 use drivecat::volume::{self, Volume};
 use drivecat::{APP_NAME, VERSION, commas, human, when};
@@ -56,7 +56,8 @@ pub struct App {
     pub selected: Option<i64>,
     pub tab: Tab,
     pub query: String,
-    asked: (String, Option<i64>),
+    pub kind: Kind,
+    asked: (String, Kind, Option<i64>),
     typed_at: Instant,
     search: Query<(Vec<Hit>, bool)>,
     pub hits: Vec<Hit>,
@@ -95,6 +96,7 @@ impl App {
             selected: None,
             tab: Tab::Search,
             query: String::new(),
+            kind: Kind::default(),
             asked: Default::default(),
             typed_at: Instant::now(),
             hits: Vec::new(),
@@ -120,7 +122,11 @@ impl App {
         self.task.is_none()
             && !self.search.busy()
             && !self.browse.busy()
-            && self.asked == (self.query.trim().to_string(), self.selected)
+            && self.asked == self.wanted()
+    }
+
+    fn wanted(&self) -> (String, Kind, Option<i64>) {
+        (self.query.trim().to_string(), self.kind, self.selected)
     }
 
     fn drive(&self, id: i64) -> Option<&Drive> {
@@ -162,13 +168,19 @@ impl App {
         self.browse.run(move |c| db::list(c, drive_id, &path));
     }
 
-    pub fn show_in_folder(&mut self, drive_id: i64, folder: &str, name: &str) {
+    /// Shows a file in its folder, or opens a folder.
+    pub fn show_hit(&mut self, h: &Hit) {
         self.tab = Tab::Browse;
         if self.selected.is_some() {
-            self.selected = Some(drive_id);
+            self.selected = Some(h.drive_id);
         }
-        self.reveal = Some(name.to_string());
-        self.open_folder(drive_id, folder);
+        if h.is_dir {
+            self.reveal = None;
+            self.open_folder(h.drive_id, &db::join(&h.folder, &h.name));
+        } else {
+            self.reveal = Some(h.name.clone());
+            self.open_folder(h.drive_id, &h.folder);
+        }
     }
 
     pub fn open_scan_form(&mut self) {
@@ -347,7 +359,7 @@ impl App {
             self.notice = Some(r);
             self.reload();
         }
-        let want = (self.query.trim().to_string(), self.selected);
+        let want = self.wanted();
         if want != self.asked {
             let pause = Duration::from_millis(250);
             let waited = self.typed_at.elapsed();
@@ -359,7 +371,7 @@ impl App {
                     self.more = false;
                 } else {
                     self.search
-                        .run(move |c| db::find(c, &want.0, want.1, MAX_HITS));
+                        .run(move |c| db::find(c, &want.0, want.1, want.2, MAX_HITS));
                 }
             } else {
                 self.ctx.request_repaint_after(pause - waited);
@@ -602,7 +614,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
                     .id_salt("search")
-                    .hint_text("File name or part of a path; *.zip works too")
+                    .hint_text("Part of a name; *.zip and 2019\\*.jpg work too")
                     .desired_width((ui.available_width() - 90.0).max(120.0)),
             );
             if r.changed() {
@@ -618,6 +630,16 @@ impl App {
             } else if !self.query.is_empty() && ui.button("Clear").clicked() {
                 self.query.clear();
                 r.request_focus();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Search in:");
+            for (k, t) in [
+                (Kind::Both, "Files and folders"),
+                (Kind::Files, "File names"),
+                (Kind::Folders, "Folder names"),
+            ] {
+                ui.radio_value(&mut self.kind, k, t);
             }
         });
         let place = match self.selected.and_then(|id| self.drive(id)) {
@@ -676,10 +698,21 @@ impl App {
                     let i = row.index();
                     let h = &self.hits[i];
                     row.set_selected(sel == Some(i));
-                    row.col(|ui| cell(ui, RichText::new(&h.name)));
+                    row.col(|ui| {
+                        let t = RichText::new(&h.name);
+                        let c = style::folder(ui.visuals());
+                        cell(ui, if h.is_dir { t.color(c).strong() } else { t });
+                    });
                     row.col(|ui| cell(ui, RichText::new(&h.folder)));
                     row.col(|ui| cell(ui, RichText::new(&h.drive)));
-                    row.col(|ui| cell(ui, RichText::new(human(h.size))));
+                    row.col(|ui| {
+                        let t = if h.is_dir {
+                            "Folder".into()
+                        } else {
+                            human(h.size)
+                        };
+                        cell(ui, RichText::new(t));
+                    });
                     row.col(|ui| cell(ui, RichText::new(when(h.mtime))));
                     let r = row.response();
                     if r.clicked() || r.secondary_clicked() {
@@ -717,7 +750,7 @@ impl App {
         if let Some((what, i)) = act {
             let h = self.hits[i].clone();
             match what {
-                "Show" => self.show_in_folder(h.drive_id, &h.folder, &h.name),
+                "Show" => self.show_hit(&h),
                 "Explorer" => self.explorer(h.drive_id, &db::join(&h.folder, &h.name)),
                 _ => self.ctx.copy_text(db::join(&h.folder, &h.name)),
             }

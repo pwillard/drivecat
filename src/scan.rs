@@ -40,13 +40,18 @@ pub struct Summary {
     pub took: Duration,
 }
 
-/// Catalog entries that look like this volume, best match first.
+/// Catalog entries that look like this volume, best match first, then oldest first.
 pub fn matches(con: &Connection, v: &Volume) -> Res<Vec<Drive>> {
     let mut m: Vec<Drive> = db::drives(con)?
         .into_iter()
         .filter(|d| d.volume_serial == v.serial && d.total == v.total)
         .collect();
-    m.sort_by_key(|d| v.disk_serial.is_empty() || d.disk_serial != v.disk_serial);
+    m.sort_by_key(|d| {
+        (
+            v.disk_serial.is_empty() || d.disk_serial != v.disk_serial,
+            d.id,
+        )
+    });
     Ok(m)
 }
 

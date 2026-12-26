@@ -4,6 +4,7 @@ Short description: offline catalog of drive contents (SQLite), Rust egui window 
 `C:\scripts\drivecat.py`, which still works on the same catalog.
 
 Current status: 0.1.0 built, installed in C:\localbin. Local git only.
+Includes search by file names, folder names or both, and drives listed by name.
 
 Next action: user tries the window on real drives.
 

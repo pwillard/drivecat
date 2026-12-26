@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 pub type Res<T> = Result<T, String>;
 
@@ -48,12 +48,23 @@ pub struct Drive {
     pub errors: i64,
 }
 
+/// What a search looks at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Kind {
+    #[default]
+    Both,
+    Files,
+    Folders,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub drive_id: i64,
     pub drive: String,
+    /// The folder it is in; empty for the top of the drive.
     pub folder: String,
     pub name: String,
+    pub is_dir: bool,
     pub size: i64,
     pub mtime: Option<f64>,
 }
@@ -126,11 +137,13 @@ fn drive_row(r: &Row) -> rusqlite::Result<Drive> {
     })
 }
 
+/// All cataloged drives by name (any case).
 pub fn drives(con: &Connection) -> Res<Vec<Drive>> {
     let mut st = con
         .prepare(
             "SELECT id,name,note,label,fs,volume_serial,disk_model,disk_serial,last_letter,\
-             total,free,scanned_at,files,dirs,bytes,errors FROM drives ORDER BY id",
+             total,free,scanned_at,files,dirs,bytes,errors FROM drives \
+             ORDER BY name COLLATE NOCASE, id",
         )
         .map_err(e2s)?;
     let v = st.query_map([], drive_row).map_err(e2s)?;
@@ -155,45 +168,69 @@ pub fn drive(con: &Connection, key: &str) -> Res<Drive> {
     }
 }
 
-/// Plain text matches anywhere in the full path. With * or ? it is a wildcard on the file
-/// name, or on the full path when the text contains a folder separator.
-/// Returns at most `limit` hits, and whether there are more.
+/// Searches file names, folder names or both. Plain text matches any part of the name;
+/// with * or ? it is a wildcard on the whole name. Text containing a folder separator is matched
+/// against the full path instead.
+/// Returns at most `limit` hits, folders first, and whether there are more.
 pub fn find(
     con: &Connection,
     text: &str,
+    kind: Kind,
     drive: Option<i64>,
     limit: usize,
 ) -> Res<(Vec<Hit>, bool)> {
-    const FULL: &str = "CASE WHEN d.path='' THEN f.name ELSE d.path||'\\'||f.name END";
     // Escape LIKE's own wildcards so that _ and % in names match literally.
     let mut pat = text
         .replace('/', "\\")
         .replace('!', "!!")
         .replace('%', "!%")
         .replace('_', "!_");
-    let col = if pat.contains(['*', '?']) {
-        let full = pat.contains('\\');
+    let full = pat.contains('\\');
+    if pat.contains(['*', '?']) {
         pat = pat.replace('*', "%").replace('?', "_");
-        if full { FULL } else { "f.name" }
     } else {
         pat = format!("%{pat}%");
-        FULL
-    };
-    let mut args = vec![Value::Text(pat)];
-    let mut sql = format!(
-        "SELECT v.id, v.name, d.path, f.name, f.size, f.mtime FROM files f \
-         JOIN dirs d ON d.id=f.dir_id JOIN drives v ON v.id=f.drive_id \
-         WHERE {col} LIKE ? ESCAPE '!'"
-    );
-    if let Some(id) = drive {
-        sql += " AND f.drive_id=?";
-        args.push(Value::Integer(id));
     }
-    sql += " LIMIT ?";
-    args.push(Value::Integer(limit as i64 + 1));
+    // Length of the parent folder's path with its final separator; 0 at the top of the drive.
+    const PARENT: &str = "length(rtrim(d.path, replace(d.path, '\\', '')))";
+    let mut parts = Vec::new();
+    if kind != Kind::Files {
+        let test = if full {
+            "d.path LIKE ?1 ESCAPE '!'".to_string()
+        } else {
+            // The first test is implied by the second, and skips the costly split.
+            format!(
+                "d.path LIKE '%'||?1 ESCAPE '!' AND substr(d.path, {PARENT}+1) LIKE ?1 ESCAPE '!'"
+            )
+        };
+        parts.push(format!(
+            "SELECT v.id, v.name, substr(d.path, 1, max({PARENT}-1, 0)), \
+             substr(d.path, {PARENT}+1), 0, d.mtime, 1 \
+             FROM dirs d JOIN drives v ON v.id=d.drive_id \
+             WHERE d.path<>'' AND (?2 IS NULL OR d.drive_id=?2) AND {test}"
+        ));
+    }
+    if kind != Kind::Folders {
+        let col = if full {
+            "CASE WHEN d.path='' THEN f.name ELSE d.path||'\\'||f.name END"
+        } else {
+            "f.name"
+        };
+        let on_drive = if drive.is_some() {
+            "f.drive_id=?2"
+        } else {
+            "?2 IS NULL"
+        };
+        parts.push(format!(
+            "SELECT v.id, v.name, d.path, f.name, f.size, f.mtime, 0 FROM files f \
+             JOIN dirs d ON d.id=f.dir_id JOIN drives v ON v.id=f.drive_id \
+             WHERE {on_drive} AND {col} LIKE ?1 ESCAPE '!'"
+        ));
+    }
+    let sql = format!("{} LIMIT ?3", parts.join(" UNION ALL "));
     let mut st = con.prepare(&sql).map_err(e2s)?;
     let rows = st
-        .query_map(params_from_iter(args), |r| {
+        .query_map(params![pat, drive, limit as i64 + 1], |r| {
             Ok(Hit {
                 drive_id: r.get(0)?,
                 drive: r.get(1)?,
@@ -201,6 +238,7 @@ pub fn find(
                 name: r.get(3)?,
                 size: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                 mtime: r.get(5)?,
+                is_dir: r.get(6)?,
             })
         })
         .map_err(e2s)?;
