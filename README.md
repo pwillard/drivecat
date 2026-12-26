@@ -44,3 +44,7 @@ drive" (command line: `--new`); otherwise it replaces the first one's list.
 ## Backup
 
 Close the program, then copy `catalog.db`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
