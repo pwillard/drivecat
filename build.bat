@@ -31,6 +31,7 @@ mkdir "%OUT%" || goto :fail
 copy /y target\release\DriveCatalog.exe "%OUT%\" >nul || goto :fail
 copy /y target\release\drivecat.exe "%OUT%\" >nul || goto :fail
 copy /y README.md "%OUT%\" >nul || goto :fail
+copy /y LICENSE "%OUT%\" >nul || goto :fail
 
 "%OUT%\drivecat.exe" --version || goto :fail
 set DRIVECAT_SELFTEST_LOG=%TEMP%\drivecat_selftest.log
